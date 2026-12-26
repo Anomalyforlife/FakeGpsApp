@@ -29,7 +29,8 @@ public final class MainActivity extends Activity {
     private final Map<String,Button> profileButtons=new LinkedHashMap<>();
     private PlaybackSettings playback=PlaybackSettings.preset(PlaybackSettings.WALK);
     private boolean updatingPlaybackUi;
-    private Button pauseButton,stopButton;
+    private Button pauseButton,stopButton,lockButton,activateButton;
+    private ProgressBar routeProgress;
     private EditText latInput,lonInput,altInput,sharedInput,searchInput;
     private MapView map;
     private SharedPreferences prefs;
@@ -37,7 +38,7 @@ public final class MainActivity extends Activity {
     private GeoPoint pin=new GeoPoint(45.4642,9.19);
     private int tab=0;
     private String sharedText="", lastError="", lastFinishedId="";
-    private boolean requestingStart,busy;
+    private boolean requestingStart,busy,sessionShown;
     private AlertDialog busyDialog;
     private Runnable afterPermission;
     private final Runnable pulse=new Runnable() { @Override public void run() { updateSession();ui.postDelayed(this,750); } };
@@ -51,7 +52,7 @@ public final class MainActivity extends Activity {
         if(saved!=null){String exporting=saved.getString("exportTrack","");if(!exporting.isEmpty())try{exportTrack=new TrackStore(this).load(exporting);}catch(Exception ignored){ }}
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         render();
-        if(saved==null) handleShare(getIntent());
+        if(saved==null) ui.post(()->handleShare(getIntent()));
         if(!prefs.getBoolean("onboarded",false)) { prefs.edit().putBoolean("onboarded",true).apply();ui.post(this::help); }
     }
     @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent);setIntent(intent);handleShare(intent); }
@@ -84,7 +85,7 @@ public final class MainActivity extends Activity {
         prefs.edit().putString("lat",Double.toString(pin.lat)).putString("lon",Double.toString(pin.lon)).putString("alt",Double.toString(pin.altitude)).putString("link",sharedText).putString("track",selected==null?"":selected.id).apply();
     }
     private void render() {
-        latInput=lonInput=altInput=sharedInput=searchInput=null;map=null;pointLabel=speedLabel=rangeLabel=liveSpeedLabel=null;endChoice=null;profileButtons.clear();pauseButton=stopButton=null;
+        latInput=lonInput=altInput=sharedInput=searchInput=null;map=null;pointLabel=speedLabel=rangeLabel=liveSpeedLabel=null;endChoice=null;profileButtons.clear();pauseButton=stopButton=lockButton=activateButton=null;routeProgress=null;
         root=column();root.setBackgroundColor(BG);root.setPadding(dp(18),dp(10),dp(18),0);setContentView(root);
         root.setOnApplyWindowInsetsListener((v,insets)->{ root.setPadding(dp(18),dp(10)+insets.getSystemWindowInsetTop(),dp(18),insets.getSystemWindowInsetBottom());return insets.consumeSystemWindowInsets(); });
         LinearLayout heading=row();ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.ic_anomaly);heading.addView(logo,new LinearLayout.LayoutParams(dp(42),dp(42)));
@@ -95,24 +96,112 @@ public final class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));content=column();scroll.addView(content);
         sessionCard=card(content);LinearLayout statusRow=row();TextView dot=text("●  ",13,MINT,true);statusRow.addView(dot);status=text("Ready to go",15,TEXT,true);statusRow.addView(status,new LinearLayout.LayoutParams(0,-2,1));add(sessionCard,statusRow);gap(sessionCard,6);details=text("Local sessions · no account required",12,MUTED,false);add(sessionCard,details);
         pauseButton=button("Pause",false,()->control(GpsService.PAUSE));stopButton=button("End session",false,()->control(GpsService.STOP));stopButton.setTextColor(RED);pair(sessionCard,pauseButton,stopButton); // hidden while idle
-        gap(sessionCard,8);add(sessionCard,button("Location diagnostics",false,this::diagnostics));
+        lockButton=button("Stop here and lock this location",false,()->control(GpsService.LOCK));LinearLayout.LayoutParams lockSpace=new LinearLayout.LayoutParams(-1,-2);lockSpace.topMargin=dp(8);sessionCard.addView(lockButton,lockSpace);
+        routeProgress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);routeProgress.setMax(1000);sessionCard.addView(routeProgress,2,new LinearLayout.LayoutParams(-1,dp(16)));
         if(tab!=3)buildMap();
         if(tab==0)positionScreen();else if(tab==1)routeScreen();else if(tab==2)recordScreen();else libraryScreen();
-        TextView foot=text("ANOMALY GPS  /  1.3   ·   Your routes stay on your device",10,MUTED,false);foot.setGravity(Gravity.CENTER);add(content,foot);gap(content,20);updateSession();
+        add(content,button("Location diagnostics",false,this::diagnostics));gap(content,12);
+        TextView foot=text("ANOMALY GPS  /  1.4   ·   Your routes stay on your device",10,MUTED,false);foot.setGravity(Gravity.CENTER);add(content,foot);gap(content,20);updateSession();
     }
     private void buildMap() {
         LinearLayout container=column();container.setBackground(shape(CARD,20));container.setClipToOutline(true);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(260));lp.bottomMargin=dp(14);content.addView(container,lp);
         android.widget.FrameLayout frame=new android.widget.FrameLayout(this);container.addView(frame,new LinearLayout.LayoutParams(-1,-1));map=new MapView(this);frame.addView(map,new android.widget.FrameLayout.LayoutParams(-1,-1));
         if(selected!=null&&tab==1){map.route(selected.points);map.post(()->{if(map!=null)map.fit(selected.points);});map.marker(selected.points.get(0));}else{map.center(pin);map.marker(pin);}
-        map.onPick=p->{if(tab==0&&!GpsService.state.active()){pin=p;if(latInput!=null){latInput.setText(number(p.lat));lonInput.setText(number(p.lon));}map.marker(p);if(pointLabel!=null)pointLabel.setText(coords(p));remember();}};
-        LinearLayout zoom=column();Button plus=button("+",false,()->map.zoom(1)),minus=button("−",false,()->map.zoom(-1));plus.setContentDescription("Zoom in");minus.setContentDescription("Zoom out");zoom.addView(plus,new LinearLayout.LayoutParams(dp(48),dp(48)));gap(zoom,5);zoom.addView(minus,new LinearLayout.LayoutParams(dp(48),dp(48)));android.widget.FrameLayout.LayoutParams z=new android.widget.FrameLayout.LayoutParams(-2,-2,Gravity.END|Gravity.TOP);z.setMargins(0,dp(10),dp(10),0);frame.addView(zoom,z);
+        if(tab==2)map.follow();
+        map.onPick=p->{if(tab==0)setPin(new GeoPoint(p.lat,p.lon,pin.altitude,0),false);};
+        LinearLayout zoom=column();Button plus=button("+",false,()->map.zoom(1)),minus=button("−",false,()->map.zoom(-1));plus.setContentDescription("Zoom in");minus.setContentDescription("Zoom out");zoom.addView(plus,new LinearLayout.LayoutParams(dp(48),dp(48)));gap(zoom,5);zoom.addView(minus,new LinearLayout.LayoutParams(dp(48),dp(48)));gap(zoom,5);Button locate=button("◎",false,this::showMyLocation);locate.setTextSize(20);locate.setTextColor(MINT);locate.setPadding(0,0,0,0);locate.setContentDescription("Show my location");zoom.addView(locate,new LinearLayout.LayoutParams(dp(48),dp(48)));android.widget.FrameLayout.LayoutParams z=new android.widget.FrameLayout.LayoutParams(-2,-2,Gravity.END|Gravity.TOP);z.setMargins(0,dp(10),dp(10),0);frame.addView(zoom,z);
     }
     private void positionScreen() {
-        LinearLayout c=card(content);label(c,"01 / FIXED LOCATION");add(c,text("Choose where to be.",24,TEXT,true));gap(c,6);add(c,text("Tap the map, search for a place or enter coordinates.",13,MUTED,false));gap(c,16);
-        searchInput=input("City, address or latitude,longitude","",false);searchInput.setSingleLine(true);add(c,searchInput);gap(c,9);add(c,button("Search the map",false,()->{String query=searchInput.getText().toString().trim();if(query.isEmpty()){toast("Enter a place or coordinates.");return;}new AlertDialog.Builder(this).setTitle("Search for this place online?").setMessage("Your search is sent to the device's geocoding service. Coordinates are displayed on the OpenStreetMap map.").setPositiveButton("Search",(d,w)->work("Searching for a place…",()->new RouteImporter(this).locate(query),p->{pin=p;latInput.setText(number(p.lat));lonInput.setText(number(p.lon));map.center(p);map.marker(p);remember();})).setNegativeButton("Cancel",null).show();}));gap(c,16);
-        label(c,"LATITUDE");latInput=input("45.4642",number(pin.lat),true);add(c,latInput);gap(c,12);label(c,"LONGITUDE");lonInput=input("9.1900",number(pin.lon),true);add(c,lonInput);gap(c,12);label(c,"ALTITUDE · METERS");altInput=input("0",Double.toString(pin.altitude),true);add(c,altInput);gap(c,16);
-        pointLabel=text(coords(pin),12,MINT,true);pointLabel.setTypeface(Typeface.MONOSPACE);add(c,pointLabel);gap(c,14);
-        add(c,button("Activate fixed location",true,()->{try{pin=readPin();map.marker(pin);map.center(pin);remember();Intent i=new Intent(this,GpsService.class).setAction(GpsService.STATIC).putExtra("lat",pin.lat).putExtra("lon",pin.lon).putExtra("alt",pin.altitude);begin(i);}catch(Exception e){error(e.getMessage());}}));
+        LinearLayout c=card(content);label(c,"01 / FIXED LOCATION");add(c,text("Stay where you are.",24,TEXT,true));gap(c,6);add(c,text("One tap reads your real position and locks it.",13,MUTED,false));gap(c,14);
+        add(c,button("Lock my current location",true,this::lockCurrentLocation));
+
+        LinearLayout chosen=card(content);label(chosen,"SELECTED POINT");add(chosen,text("Or choose where to be.",20,TEXT,true));gap(chosen,6);add(chosen,text("Tap the map, search, use a saved place or share a place from Google Maps.",13,MUTED,false));gap(chosen,12);
+        pointLabel=text(coords(pin),13,MINT,true);pointLabel.setTypeface(Typeface.MONOSPACE);add(chosen,pointLabel);gap(chosen,12);
+        activateButton=button("Activate selected point",true,this::activatePin);add(chosen,activateButton);gap(chosen,8);
+        pair(chosen,button("Save place",false,this::savePlace),button("Route to here",false,this::routeToPin));gap(chosen,8);addHandoff(chosen);gap(chosen,16);
+        searchInput=input("City, address or latitude,longitude","",false);searchInput.setSingleLine(true);searchInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);searchInput.setOnEditorActionListener((v,action,event)->{if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)return false;searchPlace();return true;});
+        add(chosen,searchInput);gap(chosen,9);add(chosen,button("Search the map",false,this::searchPlace));gap(chosen,9);
+        LinearLayout manual=column();manual.setVisibility(View.GONE);
+        add(chosen,button("Enter coordinates and altitude",false,()->manual.setVisibility(manual.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE)));add(chosen,manual);gap(manual,14);
+        label(manual,"LATITUDE");latInput=input("45.4642",number(pin.lat),true);add(manual,latInput);gap(manual,12);label(manual,"LONGITUDE");lonInput=input("9.1900",number(pin.lon),true);add(manual,lonInput);gap(manual,12);label(manual,"ALTITUDE · METERS");altInput=input("0",Double.toString(pin.altitude),true);add(manual,altInput);gap(manual,12);
+        add(manual,button("Show on map",false,()->{try{setPin(readPin(),true);}catch(Exception e){invalidPin(e);}}));
+
+        LinearLayout saved=card(content);label(saved,"SAVED PLACES");List<SavedPlaces.Place> places=places();
+        if(places.isEmpty())add(saved,text("Save the points you use often to activate them with two taps.",13,MUTED,false));
+        for(SavedPlaces.Place place:places){add(saved,button(place.name,false,()->placeOptions(place)));gap(saved,8);}
+    }
+    private void setPin(GeoPoint p,boolean focus) {
+        pin=p;
+        if(latInput!=null){latInput.setText(number(p.lat));lonInput.setText(number(p.lon));altInput.setText(Double.toString(p.altitude));}
+        if(pointLabel!=null)pointLabel.setText(coords(p));
+        if(map!=null&&tab==0){map.marker(p);if(focus)map.focus(p);}
+        remember();
+    }
+    private void invalidPin(Exception e) { error(e instanceof NumberFormatException?"Enter valid numbers for the coordinates and altitude.":e.getMessage()); }
+    private Intent pinIntent(String action) { return new Intent(this,GpsService.class).setAction(action).putExtra("lat",pin.lat).putExtra("lon",pin.lon).putExtra("alt",pin.altitude); }
+    /** Starts a fixed location, or moves the active one without exposing the real position in between. */
+    private void activatePin() {
+        try{setPin(readPin(),false);}catch(Exception e){invalidPin(e);return;}
+        if(GpsService.STATIC.equals(GpsService.state.mode)){startService(pinIntent(GpsService.MOVE));toast("Fixed location moved.");}
+        else begin(pinIntent(GpsService.STATIC));
+    }
+    private void lockCurrentLocation() {
+        GpsService.State s=GpsService.state;
+        if(GpsService.ROUTE.equals(s.mode)){control(GpsService.LOCK);return;}
+        if(GpsService.STATIC.equals(s.mode)){toast("A fixed location is already active. End the session to use your real position.");return;}
+        if(s.active()||requestingStart){toast("End the active session first.");return;}
+        if(!mockReady())return;
+        findMe(p->{setPin(p,true);begin(pinIntent(GpsService.STATIC));});
+    }
+    private void showMyLocation() {
+        GpsService.State s=GpsService.state;
+        if(s.active()){if(map!=null&&s.position!=null){map.live(s.position);map.focus(s.position);map.follow();}else toast("Waiting for a location…");return;}
+        findMe(p->{if(tab==0)setPin(p,true);else if(map!=null){map.live(p);map.focus(p);}});
+    }
+    private void findMe(Result<GeoPoint> done) { withPermissions(()->work("Finding your location…",()->RealLocation.read(this),done)); }
+    /** The simulated position while a session is active, otherwise the real one. */
+    private void currentPoint(Result<GeoPoint> done) {
+        GpsService.State s=GpsService.state;
+        if(s.active()&&s.position!=null)done.accept(s.position);else if(s.active())toast("Waiting for a location…");else findMe(done);
+    }
+    private void searchPlace() {
+        String query=searchInput.getText().toString().trim();if(query.isEmpty()){toast("Enter a place or coordinates.");return;}
+        try{GeoPoint exact=RouteImporter.coordinates(query);if(exact!=null){setPin(exact,true);return;}}catch(Exception e){error(e.getMessage());return;}
+        Runnable search=()->work("Searching for a place…",()->new RouteImporter(this).locate(query),p->setPin(p,true));
+        if(prefs.getBoolean("search_consent",false)){search.run();return;}
+        new AlertDialog.Builder(this).setTitle("Search for places online?").setMessage("Searches are sent to the device's geocoding service. Coordinates are displayed on the OpenStreetMap map. This message is shown only once.").setPositiveButton("Search",(d,w)->{prefs.edit().putBoolean("search_consent",true).apply();search.run();}).setNegativeButton("Cancel",null).show();
+    }
+    private List<SavedPlaces.Place> places() { return SavedPlaces.read(prefs.getString("places","[]")); }
+    private void storePlaces(List<SavedPlaces.Place> places) { try{prefs.edit().putString("places",SavedPlaces.write(places)).apply();remember();render();}catch(Exception e){error("Unable to save places: "+e.getMessage());} }
+    private void savePlace() {
+        try{setPin(readPin(),false);}catch(Exception e){invalidPin(e);return;}
+        if(places().size()>=SavedPlaces.LIMIT){toast("Delete a saved place first ("+SavedPlaces.LIMIT+" maximum).");return;}
+        GeoPoint point=pin;askName("Save this place","My place",name->{List<SavedPlaces.Place> places=places();places.add(new SavedPlaces.Place(name,point));storePlaces(places);});
+    }
+    private void placeOptions(SavedPlaces.Place place) {
+        new AlertDialog.Builder(this).setTitle(place.name).setItems(new String[]{"Activate this location","Show on map","Delete"},(d,which)->{
+            if(which==0){setPin(place.point,true);activatePin();}
+            else if(which==1)setPin(place.point,true);
+            else{List<SavedPlaces.Place> places=places();places.removeIf(p->p.name.equals(place.name)&&p.point.lat==place.point.lat&&p.point.lon==place.point.lon);storePlaces(places);}
+        }).show();
+    }
+    private void routeToPin() {
+        try{setPin(readPin(),false);}catch(Exception e){invalidPin(e);return;}
+        GeoPoint destination=pin;
+        currentPoint(start->chooseMode(RouteImporter.Plan.route(Arrays.asList(MapsLink.Stop.at("Current location",start),MapsLink.Stop.at("Selected point",destination)),null)));
+    }
+    private String handoffTitle() { int radius=prefs.getInt(GpsService.HANDOFF_PREFERENCE,0);return radius==0?"Stop when I really arrive: off":"Stop when I really arrive: within "+radius+" m"; }
+    private void addHandoff(LinearLayout parent) {
+        Button b=button(handoffTitle(),false,()->{});b.setOnClickListener(v->handoffDialog(b));add(parent,b);gap(parent,6);
+        add(parent,text("Ends the simulation and restores your real GPS when you reach the simulated place.",12,MUTED,false));
+    }
+    private void handoffDialog(Button b) {
+        int current=prefs.getInt(GpsService.HANDOFF_PREFERENCE,0);int[] picked={0};String[] labels=new String[ArrivalHandoff.RADII.length];
+        for(int i=0;i<labels.length;i++){labels[i]=ArrivalHandoff.RADII[i]==0?"Off":"Within "+ArrivalHandoff.RADII[i]+" m";if(ArrivalHandoff.RADII[i]==current)picked[0]=i;}
+        new AlertDialog.Builder(this).setTitle("Stop when I really arrive").setSingleChoiceItems(labels,picked[0],(d,which)->picked[0]=which).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w)->{
+            int radius=ArrivalHandoff.RADII[picked[0]];prefs.edit().putInt(GpsService.HANDOFF_PREFERENCE,radius).apply();b.setText(handoffTitle());control(GpsService.HANDOFF);
+            if(radius>0)new AlertDialog.Builder(this).setTitle("How it works").setMessage("Once the simulated position is at its destination, Anomaly GPS checks your real GPS for up to 25 seconds at a time, more often as you get closer.\n\nDuring a check, apps that read GPS directly may see your real position. Apps using Google's location service should keep receiving the simulated one.\n\nIf you lock the place where you already are, it activates after you leave the area. It does not work with routes that repeat. Indoors, GPS may take longer.").setPositiveButton("OK",null).show();
+        }).show();
     }
     private GeoPoint readPin() { return new GeoPoint(parse(latInput),parse(lonInput),parse(altInput),0); }
     private double parse(EditText e) { if(e==null)return pin.altitude;return Double.parseDouble(e.getText().toString().trim().replace(',','.')); }
@@ -170,10 +259,10 @@ public final class MainActivity extends Activity {
         String id=selected.id;remember();savePlayback(playback,false,()->begin(new Intent(this,GpsService.class).setAction(GpsService.ROUTE).putExtra("id",id)));
     }
     private void routeScreen() {
-        LinearLayout c=card(content);label(c,"02 / SIMULATE A ROUTE");add(c,text("Move your way.",24,TEXT,true));gap(c,6);add(c,text("Share a Google Maps route with Anomaly GPS or paste the link here.",13,MUTED,false));gap(c,14);
+        LinearLayout c=card(content);label(c,"02 / SIMULATE A ROUTE");add(c,text("Move your way.",24,TEXT,true));gap(c,6);add(c,text("Share a Google Maps route with Anomaly GPS or paste the link here. Exact stops, dragged points and travel mode are read from the link when available.",13,MUTED,false));gap(c,14);
         sharedInput=input("Google Maps link or two stops, one per line",sharedText,false);sharedInput.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);sharedInput.setMinLines(3);sharedInput.setMaxLines(6);add(c,sharedInput);gap(c,10);
         pair(c,button("Import from Maps",false,this::importLink),button("Open GPX",false,this::pickGpx));gap(c,12);
-        add(c,text("Maps → choose Driving or Walking before recalculating stops. To follow an exact track, use GPX or a recording.",12,MUTED,false));
+        add(c,text("Compare the proposed routes on the map and choose the one that matches Google Maps. To follow an exact track, use GPX or a recording.",12,MUTED,false));
         LinearLayout playback=card(content);label(playback,"SELECTED ROUTE");
         if(selected==null){add(playback,text("Your next journey starts here.",19,TEXT,true));gap(playback,6);add(playback,text("Import a route or select one from your library.",13,MUTED,false));return;}
         add(playback,text(selected.name,20,TEXT,true));gap(playback,6);add(playback,text(String.format(Locale.ENGLISH,"%.2f km  ·  %,d points\n%s",selected.distance()/1000,selected.points.size(),selected.source),13,MUTED,false));gap(playback,18);
@@ -188,6 +277,7 @@ public final class MainActivity extends Activity {
         label(playback,"AT THE END OF THE ROUTE");endChoice=new Spinner(this);String[] options={"Hold at the destination","Stop and restore real GPS","Repeat from the start (jump to starting point)"};ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,options);endChoice.setAdapter(adapter);endChoice.setMinimumHeight(dp(48));add(playback,endChoice);refreshPlaybackControls();
         endChoice.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onNothingSelected(android.widget.AdapterView<?> p){}public void onItemSelected(android.widget.AdapterView<?> p,View v,int index,long id){String value=new String[]{"hold","stop","loop"}[index];if(!updatingPlaybackUi&&!value.equals(MainActivity.this.playback.end))savePlayback(MainActivity.this.playback.withEnd(value),false,null);}});
         gap(playback,8);add(playback,text("Profile, speed, range and arrival behavior are saved for this route. Speed and range can change during simulation; arrival behavior applies the next time you start.",12,MUTED,false));gap(playback,16);
+        addHandoff(playback);gap(playback,16);
         add(playback,button("Start simulation",true,this::startPlayback));gap(playback,10);pair(playback,button("Open in Maps",false,()->openMaps(selected)),button("Export GPX",false,()->export(selected)));
     }
     private void recordScreen() {
@@ -205,9 +295,9 @@ public final class MainActivity extends Activity {
         }catch(Exception e){error("Unable to read the library: "+e.getMessage());}
     }
     private void trackOptions(Track t) {
-        new AlertDialog.Builder(this).setTitle(t.name).setItems(new String[]{"Export GPX","Rename","Open endpoints in Google Maps","Delete"},(d,which)->{
+        new AlertDialog.Builder(this).setTitle(t.name).setItems(new String[]{"Export GPX","Rename","Open endpoints in Google Maps","Delete","Create return route"},(d,which)->{
             if(which==0)export(t);else if(which==1){if(GpsService.RECORD.equals(GpsService.state.mode)&&t.id.equals(GpsService.state.trackId)){toast("Stop recording before renaming it.");return;}askName("Rename route",t.name,name->work("Renaming route…",()->new TrackStore(this).rename(t.id,name),renamed->{if(selected!=null&&selected.id.equals(t.id)){selected=renamed;loadSelectedPlayback();}render();}));}
-            else if(which==2)openMaps(t);else{
+            else if(which==2)openMaps(t);else if(which==4)reverse(t);else{
                 if(GpsService.state.active()&&t.id.equals(GpsService.state.trackId)){toast("End the session before deleting the route.");return;}
                 new AlertDialog.Builder(this).setTitle("Delete this route?").setMessage(t.name).setNegativeButton("Cancel",null).setPositiveButton("Delete",(dd,w)->{new TrackStore(this).delete(t.id);if(selected!=null&&selected.id.equals(t.id))selected=null;remember();render();}).show();
             }
@@ -217,24 +307,58 @@ public final class MainActivity extends Activity {
     private void importLink() {
         remember();if(sharedText.trim().isEmpty()){toast("Paste a Google Maps link or at least two stops.");return;}
         String source=sharedText;
+        work("Reading link…",()->new RouteImporter(this).read(source),plan->{
+            if(plan.place!=null){remember();tab=0;render();setPin(plan.place.point,true);toast(plan.place.text+" selected. Activate it when ready.");}
+            else chooseMode(plan);
+        });
+    }
+    private void chooseMode(RouteImporter.Plan plan) {
         LinearLayout body=column();body.setPadding(dp(20),dp(12),dp(20),dp(12));
-        add(body,text("How would you like to recalculate the route?",16,TEXT,true));gap(body,8);
+        add(body,text(plan.title(),16,TEXT,true));gap(body,4);
+        add(body,text(plan.mode==null?"Choose the same travel mode you used in Maps.":plan.mode.label+" was detected from the link.",13,MUTED,false));gap(body,8);
         RadioGroup choices=new RadioGroup(this);choices.setOrientation(RadioGroup.VERTICAL);
-        RoutingProfile initial=RoutingProfile.fromPreference(prefs.getString("routing_mode","car"));
-        int carId=View.generateViewId(),footId=View.generateViewId();
-        RadioButton car=new RadioButton(this);car.setId(carId);car.setText(R.string.routing_car);car.setTextColor(TEXT);car.setMinHeight(dp(48));choices.addView(car);
-        RadioButton foot=new RadioButton(this);foot.setId(footId);foot.setText(R.string.routing_foot);foot.setTextColor(TEXT);foot.setMinHeight(dp(48));choices.addView(foot);
-        choices.check(initial==RoutingProfile.FOOT?footId:carId);add(body,choices);gap(body,12);
-        add(body,text("This choice changes the route. Simulation speed is set separately after importing.",13,MUTED,false));gap(body,12);
-        add(body,text("Stops will be geocoded and sent to the public OSRM service. The result may differ from Google Maps and does not include traffic or alternatives. Use GPX to preserve an exact track.",12,MUTED,false));
+        // The mode in the link wins over the last choice: a walking route may ignore one-way streets.
+        RoutingProfile initial=plan.mode!=null?plan.mode:RoutingProfile.fromPreference(prefs.getString("routing_mode","car"));
+        int[] labels={R.string.routing_car,R.string.routing_foot,R.string.routing_bike};RoutingProfile[] modes={RoutingProfile.CAR,RoutingProfile.FOOT,RoutingProfile.BIKE};int[] ids=new int[3];
+        for(int i=0;i<3;i++){RadioButton b=new RadioButton(this);ids[i]=View.generateViewId();b.setId(ids[i]);b.setText(labels[i]);b.setTextColor(TEXT);b.setMinHeight(dp(48));choices.addView(b);if(modes[i]==initial)choices.check(ids[i]);}
+        add(body,choices);gap(body,12);
+        add(body,text("Only Driving follows the one-way streets and turn restrictions for cars.",13,TEXT,false));gap(body,10);
+        add(body,text("Stops are sent to the public OSRM service and place names may be geocoded. Traffic is not considered. Use GPX to preserve an exact track.",12,MUTED,false));
         ScrollView scroll=new ScrollView(this);scroll.addView(body);
-        new AlertDialog.Builder(this).setTitle("Import from Maps").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Import",(d,w)->{
-            RoutingProfile mode=choices.getCheckedRadioButtonId()==footId?RoutingProfile.FOOT:RoutingProfile.CAR;
-            askName("Route name","Imported route",name->{
-                prefs.edit().putString("routing_mode",mode.id).apply();
-                work("Calculating route · "+mode.label+"…",()->{Track t=new RouteImporter(this).importText(source,name,mode);new TrackStore(this).save(t);return t;},this::select);
-            });
+        new AlertDialog.Builder(this).setTitle("Calculate route").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Find routes",(d,w)->{
+            RoutingProfile mode=initial;for(int i=0;i<3;i++)if(ids[i]==choices.getCheckedRadioButtonId())mode=modes[i];
+            prefs.edit().putString("routing_mode",mode.id).apply();RoutingProfile selectedMode=mode;
+            if(plan.needsLocation())currentPoint(p->calculate(plan,selectedMode,p));else calculate(plan,selectedMode,null);
         }).show();
+    }
+    private void calculate(RouteImporter.Plan plan,RoutingProfile mode,GeoPoint current) {
+        work("Calculating route · "+mode.label+"…",()->new RouteImporter(this).routes(plan,mode,current),options->pickRoute(plan,options));
+    }
+    private void pickRoute(RouteImporter.Plan plan,List<RouteRouter.Option> options) {
+        LinearLayout body=column();body.setPadding(dp(20),dp(12),dp(20),dp(12));
+        MapView preview=new MapView(this);add(body,preview);preview.getLayoutParams().height=dp(240);preview.marker(null);gap(body,10);
+        if(options.size()>1){add(body,text("Select the one that matches Google Maps.",13,MUTED,false));gap(body,6);}
+        RadioGroup choices=new RadioGroup(this);int[] picked={0};
+        for(int i=0;i<options.size();i++){
+            RouteRouter.Option option=options.get(i);int index=i;RadioButton b=new RadioButton(this);b.setId(View.generateViewId());b.setTextColor(TEXT);b.setMinHeight(dp(48));
+            b.setText(String.format(Locale.ENGLISH,"%.1f km · %s%s",option.meters/1000,minutes(option.seconds),option.roads.isEmpty()?"":"\n"+option.roads));
+            b.setOnCheckedChangeListener((v,checked)->{if(checked){picked[0]=index;preview.route(option.track.points);preview.post(()->preview.fit(option.track.points));}});
+            choices.addView(b);if(i==0)choices.check(b.getId());
+        }
+        add(body,choices);
+        double snap=options.get(0).snapMeters;if(snap>100){gap(body,8);add(body,text(String.format(Locale.ENGLISH,"A stop is %.0f m from the nearest usable road. Check the start and destination on the map.",snap),13,RED,false));}
+        gap(body,8);add(body,text("If none matches, drag the route in Google Maps on a computer, or add an intermediate stop, and share it again: those points are preserved.",12,MUTED,false));
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        new AlertDialog.Builder(this).setTitle(options.size()>1?"Choose your route":"Check your route").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Use route",(d,w)->askName("Route name",plan.title(),name->{
+            Track t=options.get(picked[0]).track;t.name=name;work("Saving route…",()->{new TrackStore(this).save(t);return t;},this::select);
+        })).show();
+    }
+    private void reverse(Track t) {
+        if(t.points.size()<2)return;
+        // Reversed road geometry could go against one-way streets, so routed tracks are recalculated.
+        String[] ends=t.name.split(" → ");String start=ends.length==2?ends[1]:"Destination",finish=ends.length==2?ends[0]:"Start";
+        if(t.routingProfile!=null){calculate(RouteImporter.Plan.route(Arrays.asList(MapsLink.Stop.at(start,t.points.get(t.points.size()-1)),MapsLink.Stop.at(finish,t.points.get(0))),t.routingProfile),t.routingProfile,null);return;}
+        work("Reversing track…",()->{Track back=t.reversed();new TrackStore(this).save(back);return back;},this::select);
     }
     private void pickGpx() { Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,51); }
     private void export(Track t) { exportTrack=t;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/gpx+xml").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,t.name.replaceAll("[^\\p{L}\\p{N} _-]","_")+".gpx");startActivityForResult(i,52); }
@@ -245,30 +369,42 @@ public final class MainActivity extends Activity {
     private void importGpx(Uri uri) { work("Reading GPX track…",()->{try(InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("File unavailable.");Track t=Gpx.read(in,"GPX track");new TrackStore(this).save(t);return t;}},this::select); }
     @SuppressWarnings("deprecation")
     private void handleShare(Intent intent) {
+        if(isDestroyed()||isFinishing())return;
+        if(Intent.ACTION_VIEW.equals(intent.getAction())&&intent.getData()!=null&&"geo".equals(intent.getData().getScheme())){
+            try{MapsLink.Stop place=MapsLink.geo(intent.getDataString());remember();tab=0;render();
+                if(place.point!=null)setPin(place.point,true);else work("Searching for a place…",()->new RouteImporter(this).locate(place.text),p->setPin(p,true));
+            }catch(Exception e){error(e.getMessage());}
+            return;
+        }
         if(!Intent.ACTION_SEND.equals(intent.getAction()))return;
-        if("text/plain".equals(intent.getType())){remember();sharedText=intent.getStringExtra(Intent.EXTRA_TEXT);if(sharedText==null)sharedText="";if(sharedText.length()>16000)sharedText=sharedText.substring(0,16000);tab=1;render();toast("Link received. Tap Import from Maps.");}
+        if("text/plain".equals(intent.getType())){remember();sharedText=intent.getStringExtra(Intent.EXTRA_TEXT);if(sharedText==null)sharedText="";if(sharedText.length()>16000)sharedText=sharedText.substring(0,16000);tab=1;render();if(sharedText.contains("https://"))importLink();}
         else{Uri uri=intent.getParcelableExtra(Intent.EXTRA_STREAM);if(uri!=null&&"content".equals(uri.getScheme()))importGpx(uri);}
     }
     private void openMaps(Track t) {
         if(t.points.size()<2)return;GeoPoint a=t.points.get(0),b=t.points.get(t.points.size()-1);
         new AlertDialog.Builder(this).setTitle("Open Google Maps").setMessage("Google Maps will receive the start and destination and calculate its own route. The GPX track is not transferred.").setNegativeButton("Cancel",null).setPositiveButton("Open",(d,w)->{
-            Uri url=Uri.parse("https://www.google.com/maps/dir/").buildUpon().appendQueryParameter("api","1").appendQueryParameter("origin",a.lat+","+a.lon).appendQueryParameter("destination",b.lat+","+b.lon).appendQueryParameter("travelmode",t.routingProfile==RoutingProfile.FOOT?"walking":"driving").build();
+            Uri url=Uri.parse("https://www.google.com/maps/dir/").buildUpon().appendQueryParameter("api","1").appendQueryParameter("origin",a.lat+","+a.lon).appendQueryParameter("destination",b.lat+","+b.lon).appendQueryParameter("travelmode",t.routingProfile==null?"driving":t.routingProfile.mapsMode()).build();
             try{startActivity(new Intent(Intent.ACTION_VIEW,url));}catch(ActivityNotFoundException e){error("No app available to open the link.");}
         }).show();
     }
     private void begin(Intent intent) {
         if(GpsService.state.active()||requestingStart){toast("End the active session first.");return;}
         if(!GpsService.RECORD.equals(intent.getAction())) {
-            AppOpsManager ops=(AppOpsManager)getSystemService(APP_OPS_SERVICE);
-            if(ops.checkOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION,android.os.Process.myUid(),getPackageName())!=AppOpsManager.MODE_ALLOWED) {
-                new AlertDialog.Builder(this).setTitle("Select the mock location app").setMessage("In Developer options → Select mock location app, choose Anomaly GPS, then return here and start the simulation.").setPositiveButton("Open settings",(d,w)->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));}catch(ActivityNotFoundException e){startActivity(new Intent(Settings.ACTION_SETTINGS));}}).setNegativeButton("Cancel",null).show();return;
-            }
+            if(!mockReady())return;
         }
         if(!((LocationManager)getSystemService(LOCATION_SERVICE)).isProviderEnabled(LocationManager.GPS_PROVIDER)) {new AlertDialog.Builder(this).setTitle("Enable GPS location").setMessage("Android requires location to be enabled for the GPS session.").setPositiveButton("Settings",(d,w)->startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))).setNegativeButton("Cancel",null).show();return;}
         Runnable launch=()->{
             try{requestingStart=true;startForegroundService(intent);ui.postDelayed(()->{requestingStart=false;updateSession();},1500);}
             catch(Exception e){requestingStart=false;error("Unable to start the service: "+e.getMessage());}
         };
+        withPermissions(launch);
+    }
+    private boolean mockReady() {
+        AppOpsManager ops=(AppOpsManager)getSystemService(APP_OPS_SERVICE);
+        if(ops.checkOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION,android.os.Process.myUid(),getPackageName())==AppOpsManager.MODE_ALLOWED)return true;
+        new AlertDialog.Builder(this).setTitle("Select the mock location app").setMessage("In Developer options → Select mock location app, choose Anomaly GPS, then return here and start the simulation.").setPositiveButton("Open settings",(d,w)->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));}catch(ActivityNotFoundException e){startActivity(new Intent(Settings.ACTION_SETTINGS));}}).setNegativeButton("Cancel",null).show();return false;
+    }
+    private void withPermissions(Runnable launch) {
         if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){afterPermission=launch;List<String> permissions=new ArrayList<>(Arrays.asList(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION));if(Build.VERSION.SDK_INT>=33)permissions.add(Manifest.permission.POST_NOTIFICATIONS);requestPermissions(permissions.toArray(new String[0]),61);}
         else if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){afterPermission=launch;requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},61);}
         else launch.run();
@@ -280,14 +416,24 @@ public final class MainActivity extends Activity {
     private void control(String action) { if(GpsService.state.active())startService(new Intent(this,GpsService.class).setAction(action)); }
     private void updateSession() {
         if(status==null)return;GpsService.State s=GpsService.state;status.setText(requestingStart?"Starting session…":s.message);status.setTextColor(s.error.isEmpty()?TEXT:RED);
-        if(s.active())details.setText(String.format(Locale.ENGLISH,"%s  ·  %.2f km  ·  %s%s%s\n%s%s",GpsService.RECORD.equals(s.mode)?"REC · real GPS":GpsService.STATIC.equals(s.mode)?"Static GPS":"Simulated GPS",s.distance/1000,duration(s.elapsed),GpsService.ROUTE.equals(s.mode)?String.format(Locale.ENGLISH," · %.1f km/h",s.speed):"",s.position==null?"":"\n"+coords(s.position),s.backend,s.warning.isEmpty()?"":"\n"+s.warning));
+        if(s.active())details.setText(String.format(Locale.ENGLISH,"%s  ·  %s  ·  %s%s%s\n%s%s",GpsService.RECORD.equals(s.mode)?"REC · real GPS":GpsService.STATIC.equals(s.mode)?"Static GPS":"Simulated GPS",progress(s),duration(s.elapsed),GpsService.ROUTE.equals(s.mode)?String.format(Locale.ENGLISH," · %.1f km/h",s.speed):"",s.position==null?"":"\n"+coords(s.position),s.backend,s.warning.isEmpty()?"":"\n"+s.warning));
         else details.setText(s.error.isEmpty()?"Local sessions · no account required":s.error);
         View controls=(View)pauseButton.getParent();controls.setVisibility(s.active()?View.VISIBLE:View.GONE);pauseButton.setVisibility(GpsService.ROUTE.equals(s.mode)&&!s.holding?View.VISIBLE:View.GONE);pauseButton.setText(s.paused?"Resume":"Pause");stopButton.setEnabled(!s.saving);
-        if(map!=null&&s.active()&&s.position!=null)map.marker(s.position);
+        boolean onRoute=GpsService.ROUTE.equals(s.mode);lockButton.setVisibility(onRoute?View.VISIBLE:View.GONE);
+        routeProgress.setVisibility(onRoute&&s.total>0?View.VISIBLE:View.GONE);if(onRoute&&s.total>0)routeProgress.setProgress((int)Math.round(1000*Math.min(1,s.distance/s.total)));
+        if(activateButton!=null)activateButton.setText(GpsService.STATIC.equals(s.mode)?"Move fixed location here":"Activate selected point");
+        if(map!=null){if(s.active()&&s.position!=null)map.live(s.position);else if(sessionShown&&!s.active())map.live(null);}
+        sessionShown=s.active();
         if(liveSpeedLabel!=null)liveSpeedLabel.setText(GpsService.ROUTE.equals(s.mode)&&selected!=null&&selected.id.equals(s.trackId)?String.format(Locale.ENGLISH,"Current speed: %.1f km/h",s.speed):"Current speed will appear during simulation.");
         if(!s.error.isEmpty()&&!s.error.equals(lastError)){lastError=s.error;error(s.error);}
         if(!s.active()&&!s.trackId.isEmpty()&&!s.trackId.equals(lastFinishedId)){lastFinishedId=s.trackId;if(tab==3)ui.post(()->{if(!isDestroyed())render();});}
     }
+    private static String progress(GpsService.State s) {
+        if(!GpsService.ROUTE.equals(s.mode))return String.format(Locale.ENGLISH,"%.2f km",s.distance/1000);
+        String result=String.format(Locale.ENGLISH,"%.2f / %.2f km",s.distance/1000,s.total/1000);
+        return s.speed>1&&!s.holding?result+" · "+minutes((s.total-s.distance)*3.6/s.speed)+" left":result;
+    }
+    private static String minutes(double seconds) { long total=Math.max(1,Math.round(seconds/60));return total<60?total+" min":total/60+" h "+total%60+" min"; }
     private static String duration(long millis) { long seconds=millis/1000;return String.format(Locale.ROOT,"%02d:%02d:%02d",seconds/3600,(seconds/60)%60,seconds%60); }
     private static String number(double value) { return String.format(Locale.ROOT,"%.6f",value); }
     private static String speedNumber(double value) { return Double.toString(value).replace('.', ','); }
@@ -296,10 +442,10 @@ public final class MainActivity extends Activity {
         GpsService.State s=GpsService.state;
         String sent=s.lastSentNanos==0?"No confirmed mock location delivery":String.format(Locale.ENGLISH,"Last confirmed delivery: %.1f seconds ago",Math.max(0,SystemClock.elapsedRealtimeNanos()-s.lastSentNanos)/1e9);
         String message=Build.MANUFACTURER+" "+Build.MODEL+" · Android "+Build.VERSION.RELEASE+" (API "+Build.VERSION.SDK_INT+")\n\n"+s.message+"\n"+s.backend+"\n"+sent+(s.position==null?"":"\n"+coords(s.position))+(s.warning.isEmpty()?"":"\n"+s.warning)+(s.error.isEmpty()?"":"\n"+s.error)+"\n\nConfirmed delivery means the location services accepted the point. It does not confirm what other apps display.\n\nIf Maps is stable but Life360 jumps around, note whether it returns to a previous or real location, and whether the Anomaly GPS notification remains visible. Sensors, network and Life360 updates need separate checks.";
-        new AlertDialog.Builder(this).setTitle("Location diagnostics · 1.3").setMessage(message).setPositiveButton("Copy details",(d,w)->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Anomaly GPS diagnostics",message));toast("Details copied.");}).setNegativeButton("Close",null).show();
+        new AlertDialog.Builder(this).setTitle("Location diagnostics · 1.4").setMessage(message).setPositiveButton("Copy details",(d,w)->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Anomaly GPS diagnostics",message));toast("Details copied.");}).setNegativeButton("Close",null).show();
     }
     private void help() {
-        new AlertDialog.Builder(this).setTitle("Getting started with Anomaly GPS").setMessage("1. In Android, open About phone and tap Build number 7 times to enable Developer options.\n\n2. In Developer options → Select mock location app, select Anomaly GPS. Root is not required.\n\n3. Enable location and allow precise location when prompted.\n\nLocation: choose a point and activate static GPS.\nRoute: share from Maps and choose Driving or Walking to recalculate the route, import GPX or use the library. Choose a profile or custom speed, adjust the range and arrival behavior. Settings are saved with the route.\nRecord: capture your real journey, then stop to save it.\n\nThe notification lets you stop in the background. Other apps can detect mock locations. Speed profiles do not set physical activity in other apps: Life360 may use real sensors.\n\nLocation diagnostics shows the services used and the last confirmed delivery. On phones with Google Play Services, their mock mode is also enabled.\n\nMaps send requests to OpenStreetMap; search and Maps imports use online services. GPX files and recordings stay local. Some manufacturers require allowing background activity in battery settings when the screen is off.").setPositiveButton("Developer options",(d,w)->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));}catch(ActivityNotFoundException e){startActivity(new Intent(Settings.ACTION_SETTINGS));}}).setNeutralButton("Close",null).show();
+        new AlertDialog.Builder(this).setTitle("Getting started with Anomaly GPS").setMessage("1. In Android, open About phone and tap Build number 7 times to enable Developer options.\n\n2. In Developer options → Select mock location app, select Anomaly GPS. Root is not required.\n\n3. Enable location and allow precise location when prompted.\n\nLocation: tap Lock my current location, or choose a point and activate it. While it is active you can move it by selecting another point. Save the places you use often.\nStop when I really arrive: restores your real GPS when you reach the simulated place.\nRoute: share from Maps, check the travel mode and choose the matching route, import GPX or use the library. Choose a profile or custom speed, adjust the range and arrival behavior. Settings are saved with the route.\nRecord: capture your real journey, then stop to save it.\n\nThe notification lets you stop in the background. Other apps can detect mock locations. Speed profiles do not set physical activity in other apps: Life360 may use real sensors.\n\nLocation diagnostics shows the services used and the last confirmed delivery. On phones with Google Play Services, their mock mode is also enabled.\n\nMaps send requests to OpenStreetMap; search and Maps imports use online services. GPX files and recordings stay local. Some manufacturers require allowing background activity in battery settings when the screen is off.").setPositiveButton("Developer options",(d,w)->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));}catch(ActivityNotFoundException e){startActivity(new Intent(Settings.ACTION_SETTINGS));}}).setNeutralButton("Close",null).show();
     }
     private interface Result<T> { void accept(T value); }
     private <T> void work(String message,Callable<T> job,Result<T> done) {

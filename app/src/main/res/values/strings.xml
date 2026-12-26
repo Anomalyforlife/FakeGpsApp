@@ -1,4 +1,5 @@
 <resources>
     <string name="routing_car">Driving · roads</string>
+    <string name="routing_bike">Cycling · roads and cycle paths</string>
     <string name="routing_foot">Walking · pedestrian paths</string>
 </resources>

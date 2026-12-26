@@ -81,4 +81,25 @@ public class RouteRouterTest {
     @Test(expected=IllegalArgumentException.class) public void rejectsMissingProfileBeforeNetworkCall() throws Exception {
         new RouteRouter(url -> { fail("Must not make requests"); return CAR; }).route(stops, "Invalid", null);
     }
+    @Test public void returnsAlternativesWithRoadsAndMatchingSpeedProfile() throws Exception {
+        String[] requested = {""};
+        String two = "{\"code\":\"Ok\",\"waypoints\":[{\"distance\":3},{\"distance\":140}],\"routes\":["
+            + "{\"distance\":4000,\"duration\":600,\"legs\":[{\"summary\":\"Via Larga\"}],\"geometry\":{\"coordinates\":[[9.19,45.4642],[9.227,45.478]]}},"
+            + "{\"distance\":5000,\"duration\":700,\"legs\":[{\"summary\":\"Corso Venezia\"}],\"geometry\":{\"coordinates\":[[9.19,45.4642],[9.2,45.48],[9.227,45.478]]}}]}";
+        List<RouteRouter.Option> options = new RouteRouter(url -> { requested[0] = url; return two; }).routes(stops, Collections.emptySet(), "Trip", RoutingProfile.CAR);
+        assertTrue(requested[0].contains("alternatives=3")); assertFalse(requested[0].contains("waypoints="));
+        assertEquals(2, options.size()); assertEquals("Corso Venezia", options.get(1).roads); assertEquals(700, options.get(1).seconds, 0);
+        assertEquals(140, options.get(0).snapMeters, 0); assertEquals(PlaybackSettings.CAR, options.get(0).track.playback.profile);
+    }
+    @Test public void draggedPointsArePassedThroughWithoutStopping() throws Exception {
+        String[] requested = {""};
+        new RouteRouter(url -> { requested[0] = url; return CAR; }).routes(Arrays.asList(stops.get(0), new GeoPoint(45.47, 0.00001), stops.get(1)), Collections.singleton(1), "Trip", RoutingProfile.CAR);
+        assertTrue(requested[0].contains("waypoints=0;2")); assertTrue(requested[0].contains(";0.000010,45.47;")); assertFalse(requested[0].contains("alternatives"));
+    }
+    @Test public void cyclingUsesItsOwnGraph() throws Exception {
+        String[] requested = {""};
+        Track track = new RouteRouter(url -> { requested[0] = url; return FOOT; }).route(stops, "Ride", RoutingProfile.BIKE);
+        assertTrue(requested[0].contains("/routed-bike/")); assertEquals(RoutingProfile.BIKE, Track.fromJson(track.json()).routingProfile);
+        assertEquals(PlaybackSettings.BIKE, track.playback.profile);
+    }
 }

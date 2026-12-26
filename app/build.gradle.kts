@@ -3,7 +3,7 @@ val persistentDebugKey = rootProject.file(".signing/debug.keystore")
 android {
     namespace = "dev.scoutsolutions.fakegps"
     compileSdk = 35
-    defaultConfig { applicationId = "dev.scoutsolutions.fakegps"; minSdk = 26; targetSdk = 35; versionCode = 4; versionName = "1.3.0" }
+    defaultConfig { applicationId = "dev.scoutsolutions.fakegps"; minSdk = 26; targetSdk = 35; versionCode = 5; versionName = "1.4.0" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     // Retain the executor's debug key, when present, and keep subsequent APK updates signed alike.
     signingConfigs.getByName("debug") {

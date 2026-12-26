@@ -15,6 +15,13 @@ public final class Track {
     public final List<GeoPoint> points = new ArrayList<>();
     public Track(String name, String source) { this.name = name; this.source = source; }
     public double distance() { double d = 0; for (int i = 1; i < points.size(); i++) d += points.get(i-1).distanceTo(points.get(i)); return d; }
+    /** Original geometry backwards. Times are dropped because they would run in reverse. */
+    public Track reversed() {
+        String title = name + " · return";
+        Track back = new Track(title.length() > 100 ? title.substring(0, 100) : title, source); back.playback = playback;
+        for (int i = points.size() - 1; i >= 0; i--) { GeoPoint p = points.get(i); back.points.add(new GeoPoint(p.lat, p.lon, p.altitude, 0)); }
+        return back;
+    }
     public JSONObject json() throws Exception {
         JSONArray p = new JSONArray();
         for (GeoPoint v : points) p.put(new JSONArray().put(v.lat).put(v.lon).put(v.altitude).put(v.time));

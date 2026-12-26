@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets;
 import javax.net.ssl.HttpsURLConnection;
 
 final class Net {
-    static final String AGENT = "AnomalyGPS/1.3 (Android; personal route simulator)";
+    static final String AGENT = "AnomalyGPS/1.4 (Android; personal route simulator)";
     private static long lastRoutingRequestNanos;
     // Public routing service policy: at most one request per second, including across importers.
     static synchronized String readRoute(String url) throws IOException {

@@ -35,4 +35,15 @@ public class TrackSettingsTest {
         Track a = track(); a.playback = PlaybackSettings.preset("bike").withRange(12, 25).withEnd("stop"); a = reload(a); a.name = "New name"; a = reload(a);
         assertEquals("New name", a.name); assertEquals("bike", a.playback.profile); assertEquals(12, a.playback.minKmh, 0); assertEquals(25, a.playback.maxKmh, 0); assertEquals("stop", a.playback.end);
     }
+    @Test public void reversedTrackKeepsGeometryAndDropsTimes() {
+        Track original = track(), back = original.reversed();
+        assertNotEquals(original.id, back.id); assertEquals(45.001, back.points.get(0).lat, 0); assertEquals(30, back.points.get(1).altitude, 0);
+        assertEquals(0, back.points.get(0).time); assertEquals(original.distance(), back.distance(), 1e-6);
+    }
+    @Test public void savedPlacesSurviveSerializationAndIgnoreInvalidEntries() throws Exception {
+        String json = SavedPlaces.write(java.util.Arrays.asList(new SavedPlaces.Place("Home", new GeoPoint(45, 9, 120, 0))));
+        assertEquals(120, SavedPlaces.read(json).get(0).point.altitude, 0); assertEquals("Home", SavedPlaces.read(json).get(0).name);
+        assertEquals(1, SavedPlaces.read(json.replace("]", ",{\"name\":\"Bad\",\"lat\":200,\"lon\":0}]")).size());
+        assertTrue(SavedPlaces.read("broken").isEmpty());
+    }
 }

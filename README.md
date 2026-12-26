@@ -6,7 +6,11 @@ Android app for simulating GPS locations, replaying Google Maps or GPX routes at
 
 Download `AnomalyGPS.apk` from [Releases](https://github.com/Anomalyforlife/FakeGpsApp/releases), install it and select **Anomaly GPS** under **Developer options → Select mock location app**. Allow precise location and notifications.
 
-Tracks stay on your device and can be exported as GPX. Uninstalling the app deletes local data. Google Maps routes are recalculated with OSRM using Driving or Walking and may differ from Google's routes. The app simulates GPS, not sensors; other apps can detect mock locations.
+Tap **Lock my current location** to read your real position and hold it in one step. You can also pick a point on the map, search, use a saved place, or share a place from Google Maps; an active fixed location can be moved without ending the session.
+
+**Stop when I really arrive** (off by default) ends the simulation when your real position is within the chosen radius of the simulated destination. Android hides real GPS during simulation, so the app briefly restores it for each check, only after the simulated position has arrived; apps reading GPS directly may see your real position during those seconds.
+
+Tracks stay on your device and can be exported as GPX. Uninstalling the app deletes local data. Google Maps routes are recalculated with OSRM using Driving, Walking or Cycling. Exact stops, dragged points and travel mode are read from the link when available, and you choose among the proposed alternatives. Results may still differ from Google's, which considers traffic; use GPX for an exact track. The app simulates GPS, not sensors; other apps can detect mock locations.
 
 ## Automated builds and releases
 

@@ -37,6 +37,7 @@ final class AndroidMockBackend {
         private final LocationManager manager;
         private final boolean frameworkFused;
         private final List<String> providers = new ArrayList<>();
+        private boolean peeking;
         Platform(LocationManager manager, boolean frameworkFused) { this.manager = manager; this.frameworkFused = frameworkFused; }
         private void add(String name) {
             manager.addTestProvider(name, false, LocationManager.GPS_PROVIDER.equals(name), false, false, true, true, true, ProviderProperties.POWER_USAGE_LOW, ProviderProperties.ACCURACY_FINE);
@@ -48,8 +49,19 @@ final class AndroidMockBackend {
             add(LocationManager.NETWORK_PROVIDER);
             if (frameworkFused) try { add("fused"); } catch (IllegalArgumentException ignored) { /* Optional framework provider on non-GMS devices. */ }
         }
+        private static boolean hardware(String provider) { return LocationManager.GPS_PROVIDER.equals(provider) || LocationManager.NETWORK_PROVIDER.equals(provider); }
+        /** Temporarily exposes the real GPS and network providers. Fused providers stay simulated. */
+        void peek(boolean enabled) {
+            if (peeking == enabled) return;
+            peeking = enabled;
+            for (String provider : new ArrayList<>(providers)) if (hardware(provider)) {
+                if (!enabled) add(provider);
+                else try { manager.removeTestProvider(provider); } catch (IllegalArgumentException alreadyRemoved) { /* Already real. */ }
+            }
+        }
         @Override public void send(MockSession.Fix fix) {
             for (String provider : providers) {
+                if (peeking && hardware(provider)) continue;
                 try { manager.setTestProviderLocation(provider, location(provider, fix)); }
                 catch (IllegalArgumentException missingProvider) {
                     // Recover the same position if Android removed a test provider; never restart the route.

@@ -27,7 +27,8 @@ public final class MapView extends View {
     private boolean alive = true, moved;
     private float lastX, lastY, startX, startY;
     private List<GeoPoint> route = Collections.emptyList();
-    private GeoPoint marker = new GeoPoint(45.4642, 9.19);
+    private GeoPoint marker = new GeoPoint(45.4642, 9.19), live;
+    private boolean following;
     private final ScaleGestureDetector pinch;
     public MapView(Context context) {
         super(context); setLayerType(LAYER_TYPE_SOFTWARE, null);
@@ -41,6 +42,11 @@ public final class MapView extends View {
     }
     public void center(GeoPoint p) { centerX = x(p.lon); centerY = y(p.lat); invalidate(); }
     public void marker(GeoPoint p) { marker = p; invalidate(); }
+    /** Real or simulated position, drawn separately from the selected point. Null hides it. */
+    public void live(GeoPoint p) { live = p; if (following && p != null) center(p); else invalidate(); }
+    /** Keeps the live position centred until the user drags the map. */
+    public void follow() { following = true; if (live != null) center(live); }
+    public void focus(GeoPoint p) { zoom = Math.max(zoom, 16); center(p); }
     public void route(List<GeoPoint> points) { route = new ArrayList<>(points); invalidate(); }
     public void fit(List<GeoPoint> points) {
         if (points.isEmpty()) return;
@@ -76,6 +82,10 @@ public final class MapView extends View {
         if (marker!=null) {
             float px=screenX(marker), py=screenY(marker); paint.setColor(0x4080F3C2); canvas.drawCircle(px,py,24,paint);
             paint.setColor(Color.rgb(12,20,27)); canvas.drawCircle(px,py,11,paint); paint.setColor(Color.rgb(128,243,194)); canvas.drawCircle(px,py,7,paint);
+        }
+        if (live!=null) {
+            float px=screenX(live), py=screenY(live); paint.setColor(0x405AA9FF); canvas.drawCircle(px,py,26,paint);
+            paint.setColor(Color.WHITE); canvas.drawCircle(px,py,12,paint); paint.setColor(Color.rgb(48,132,255)); canvas.drawCircle(px,py,9,paint);
         }
         paint.setTextSize(11*getResources().getDisplayMetrics().scaledDensity); paint.setColor(0xD00C141B); canvas.drawRect(0,getHeight()-27*getResources().getDisplayMetrics().density,getWidth(),getHeight(),paint);
         paint.setColor(Color.WHITE); canvas.drawText("© OpenStreetMap contributors  ·  online map",10,getHeight()-10,paint);
@@ -123,7 +133,7 @@ public final class MapView extends View {
                 if(e.getPointerCount()==1 && !pinch.isInProgress()) {
                     double world=256.0*(1<<zoom);centerX-=(e.getX()-lastX)/world;centerY-=(e.getY()-lastY)/world;
                     centerX=((centerX%1)+1)%1;centerY=Math.max(0,Math.min(1,centerY));
-                    if(Math.hypot(e.getX()-startX,e.getY()-startY)>12) moved=true;
+                    if(Math.hypot(e.getX()-startX,e.getY()-startY)>12) { moved=true; following=false; }
                     lastX=e.getX();lastY=e.getY();invalidate();
                 } return true;
             case MotionEvent.ACTION_UP:

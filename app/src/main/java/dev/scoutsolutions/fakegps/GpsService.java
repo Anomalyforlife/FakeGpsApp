@@ -11,7 +11,9 @@ import java.util.*;
 
 /** All GPS and disk work is serialized on one worker. Only immutable state reaches the UI. */
 public final class GpsService extends Service implements LocationListener {
-    public static final String STATIC = "static", ROUTE = "route", RECORD = "record", STOP = "stop", PAUSE = "pause", SPEED = "speed";
+    public static final String STATIC = "static", ROUTE = "route", RECORD = "record", STOP = "stop", PAUSE = "pause", SPEED = "speed", MOVE = "move", LOCK = "lock", HANDOFF = "handoff";
+    public static final String HANDOFF_PREFERENCE = "handoff_radius";
+    private static final long PEEK_MILLIS = 25_000;
     private static final int NOTIFICATION_ID = 21;
     public static final class State {
         public final String mode, message, error, trackId, backend, warning;
@@ -43,6 +45,11 @@ public final class GpsService extends Service implements LocationListener {
     private double speed, recordedDistance;
     private long started, lastTick, activeMillis, lastSave, lastRealFix;
     private String statusMessage = "";
+    private AndroidMockBackend.Platform platform;
+    private ArrivalHandoff handoff;
+    private boolean peeking;
+    private long peekStarted;
+    private Location peekBest;
 
     @Override public void onCreate() {
         super.onCreate(); locations = (LocationManager)getSystemService(LOCATION_SERVICE);
@@ -74,6 +81,16 @@ public final class GpsService extends Service implements LocationListener {
                     if (settings == null) throw new IllegalArgumentException("Save the route settings first.");
                     track.playback = settings; speedDynamics.configure(settings);
                     lastTick = SystemClock.elapsedRealtime(); publish(statusMessage, "");
+                } else if (MOVE.equals(action) && STATIC.equals(mode) && !finishing) {
+                    // The next tick delivers the new point through the already active providers.
+                    position = new GeoPoint(intent.getDoubleExtra("lat", Double.NaN), intent.getDoubleExtra("lon", Double.NaN), intent.getDoubleExtra("alt", 0), 0);
+                    resetHandoff(false); publish("Fixed location active", "");
+                } else if (HANDOFF.equals(action) && (STATIC.equals(mode) || ROUTE.equals(mode)) && !finishing) {
+                    resetHandoff(ROUTE.equals(mode)); publish(statusMessage, "");
+                } else if (LOCK.equals(action) && ROUTE.equals(mode) && !finishing) {
+                    // Keep the providers running: stopping first would briefly expose the real position.
+                    mode = STATIC; track = null; engine = null; speedDynamics = null; speed = 0; paused = false; holding = false; end = "hold"; resetHandoff(false);
+                    publish("Fixed location active", "");
                 } else if (STATIC.equals(action) || ROUTE.equals(action) || RECORD.equals(action)) startSession(action, intent);
             } catch (Exception e) { finish("Session interrupted", friendly(e)); }
         });
@@ -102,7 +119,8 @@ public final class GpsService extends Service implements LocationListener {
             int availability = AndroidMockBackend.googleAvailability(this);
             boolean google = AndroidMockBackend.hasGoogle(availability);
             backend = google ? "Android GPS + Google Play Services" : "Android GPS · Google Play Services unavailable (" + availability + ")";
-            AndroidMockBackend.Platform platform = new AndroidMockBackend.Platform(locations, !google);
+            handoff = new ArrivalHandoff(handoffRadius(), ROUTE.equals(mode) || startsElsewhere());
+            platform = new AndroidMockBackend.Platform(locations, !google);
             mockSession = google ? new MockSession(platform, new AndroidMockBackend.Google(this)) : new MockSession(platform);
             mockSession.start();
             sendMock(0, 0); publish(STATIC.equals(mode) ? "Fixed location active" : "Simulation running", "");
@@ -141,12 +159,63 @@ public final class GpsService extends Service implements LocationListener {
                     }
                     if (paused || holding) speed = 0;
                     sendMock(engine != null && !paused && !holding ? (float)(speed / 3.6) : 0, engine != null ? engine.bearing() : 0);
+                    if (checkArrival(now)) { finish("You have arrived · real GPS restored", ""); announceArrival(); return; }
                     publish(holding ? "Arrived · holding at destination" : paused ? "Paused · holding position" : STATIC.equals(mode) ? "Fixed location active" : "Simulation running", "");
                 }
                 worker.postDelayed(this, 500);
             } catch (Exception e) { finish("Session interrupted", friendly(e)); }
         }
     };
+    private int handoffRadius() { return getSharedPreferences("ui", MODE_PRIVATE).getInt(HANDOFF_PREFERENCE, 0); }
+    private void resetHandoff(boolean armed) { endPeek(); handoff = new ArrivalHandoff(handoffRadius(), armed); }
+    /** Uses only an already known real position, before the providers are replaced. */
+    @SuppressLint("MissingPermission")
+    private boolean startsElsewhere() {
+        for (String provider : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) try {
+            Location last = locations.getLastKnownLocation(provider);
+            if (last == null || last.isFromMockProvider() || !last.hasAccuracy() || SystemClock.elapsedRealtimeNanos() - last.getElapsedRealtimeNanos() > 600_000_000_000L) continue;
+            return new GeoPoint(last.getLatitude(), last.getLongitude()).distanceTo(position) > handoffRadius() + last.getAccuracy();
+        } catch (IllegalArgumentException ignored) { /* Provider not present on this device. */ }
+        return false;
+    }
+    /** The real position is read only while the simulated one is at its destination. */
+    @SuppressLint("MissingPermission")
+    private boolean checkArrival(long now) {
+        boolean waiting = handoff.enabled() && !deliveryPending && (engine == null || !"loop".equals(end) && engine.total() - engine.travelled() <= handoff.radius());
+        if (!waiting) { endPeek(); return false; }
+        if (!peeking) {
+            if (!handoff.due(now)) return false;
+            peeking = true; peekStarted = now; peekBest = null; platform.peek(true);
+            for (String provider : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) try {
+                locations.requestLocationUpdates(provider, 500, 0, peekListener, worker.getLooper());
+            } catch (IllegalArgumentException ignored) { /* Provider not present on this device. */ }
+            return false;
+        }
+        if ((peekBest == null || peekBest.getAccuracy() > 50) && now - peekStarted < PEEK_MILLIS) return false;
+        Location real = peekBest; endPeek();
+        if (real == null) { handoff.missed(now); return false; }
+        return handoff.check(new GeoPoint(real.getLatitude(), real.getLongitude()), real.getAccuracy(), position, now);
+    }
+    private void endPeek() {
+        if (!peeking) return;
+        peeking = false; peekBest = null; locations.removeUpdates(peekListener); platform.peek(false);
+    }
+    private final LocationListener peekListener = new LocationListener() {
+        @Override public void onLocationChanged(Location location) {
+            if (!peeking || location.isFromMockProvider() || !location.hasAccuracy() || location.getAccuracy() > 100) return;
+            if (SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos() > 30_000_000_000L) return;
+            if (peekBest == null || location.getAccuracy() <= peekBest.getAccuracy()) peekBest = location;
+        }
+        @Override public void onProviderDisabled(String provider) { }
+        @Override public void onProviderEnabled(String provider) { }
+        @Override public void onStatusChanged(String provider, int status, Bundle extras) { }
+    };
+    private void announceArrival() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        getSystemService(NotificationManager.class).notify(NOTIFICATION_ID + 1, new Notification.Builder(this, "gps").setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("You have arrived").setContentText(state.error.isEmpty() ? "Simulation ended. Your real location is active again." : "Simulation ended. Open the app to check your location.").setContentIntent(open).setAutoCancel(true).build());
+    }
     private void sendMock(float metersPerSecond, float bearing) throws Exception {
         boolean wasPending = deliveryPending;
         deliveryPending = !mockSession.send(new MockSession.Fix(position, metersPerSecond, bearing, System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos()));
@@ -172,7 +241,7 @@ public final class GpsService extends Service implements LocationListener {
     @Override public void onStatusChanged(String provider, int status, Bundle extras) { }
     private void publish(String message, String error) {
         statusMessage = message;
-        state = new State(mode, message, error, track == null ? "" : track.id, position, engine == null ? recordedDistance : engine.travelled(), engine == null ? 0 : engine.total(), speed, activeMillis, paused, holding, finishing, track == null ? 0 : track.points.size(), backend, mockSession == null ? "" : mockSession.warning(), mockSession == null ? 0 : mockSession.lastSentNanos());
+        state = new State(mode, message, error, track == null ? "" : track.id, position, engine == null ? recordedDistance : engine.travelled(), engine == null ? 0 : engine.total(), speed, activeMillis, paused, holding, finishing, track == null ? 0 : track.points.size(), backend, mockSession == null ? "" : !mockSession.warning().isEmpty() || handoff == null ? mockSession.warning() : handoff.status(), mockSession == null ? 0 : mockSession.lastSentNanos());
         // Avoid re-alerts: the channel is silent and the notification only updates on text changes.
         if (!message.equals(lastNotification)) {
             if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
@@ -195,7 +264,8 @@ public final class GpsService extends Service implements LocationListener {
     }
     @SuppressLint("MissingPermission") // Cleanup also runs after a user revokes location access.
     private String cleanupGps() {
-        try { locations.removeUpdates(this); } catch (Exception ignored) { }
+        try { locations.removeUpdates(this); locations.removeUpdates(peekListener); } catch (Exception ignored) { }
+        peeking = false;
         String error = mockSession == null ? "" : mockSession.stop();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); wakeLock = null;
         return error;
@@ -208,8 +278,14 @@ public final class GpsService extends Service implements LocationListener {
     private Notification notification(String text) {
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, GpsService.class).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, "gps").setSmallIcon(R.drawable.ic_notification).setContentTitle("Anomaly GPS").setContentText(text)
-            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).addAction(new Notification.Action.Builder(null, "Stop", stop).build()).build();
+        Notification.Builder builder = new Notification.Builder(this, "gps").setSmallIcon(R.drawable.ic_notification).setContentTitle("Anomaly GPS").setContentText(text)
+            .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true);
+        if (ROUTE.equals(mode) && !holding && !finishing) {
+            PendingIntent pause = PendingIntent.getService(this, 2, new Intent(this, GpsService.class).setAction(PAUSE), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            PendingIntent lock = PendingIntent.getService(this, 3, new Intent(this, GpsService.class).setAction(LOCK), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            builder.addAction(new Notification.Action.Builder(null, paused ? "Resume" : "Pause", pause).build()).addAction(new Notification.Action.Builder(null, "Lock here", lock).build());
+        }
+        return builder.addAction(new Notification.Action.Builder(null, "Stop", stop).build()).build();
     }
     @Override public void onDestroy() {
         worker.post(() -> { if (!mode.isEmpty() && !finishing) finish("Session ended by the system", ""); else cleanupGps(); });
